@@ -93,6 +93,7 @@ import {
   MessageTextRequest,
   MessageVideoRequest,
   SendSeenRequest,
+  SendSeenType,
   WANumberExistResult,
 } from '@waha/structures/chatting.dto';
 import { toVcardV3 } from '@waha/core/vcard';
@@ -207,6 +208,7 @@ import {
   Message as MessageInstance,
   Call as CallInstance,
 } from 'whatsapp-web.js/src/structures';
+import { SendSeenMessageIds } from '@waha/core/utils/convertors';
 import { GetSerialized } from '@waha/core/utils/serialized';
 
 import {
@@ -216,6 +218,7 @@ import {
   WebJSGroupMemberTag,
 } from './types';
 import { WebJSAuthFactory } from './WebJSAuthFactory';
+import { RemoteAuthOptions } from './RemoteAuth';
 import {
   isJidCus,
   isJidGroup,
@@ -240,6 +243,7 @@ export interface WebJSConfig {
   webVersion?: string;
   cacheType: 'local' | 'none';
   puppeteerArgs: string[];
+  remoteAuth: Partial<RemoteAuthOptions>;
 }
 
 export class WhatsappSessionWebJSCore extends WhatsappSession {
@@ -344,6 +348,7 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
       this.sessionStore,
       this.name,
       this.loggerBuilder,
+      this.engineConfig?.remoteAuth,
     );
     const clientOptions = this.getClientOptions();
     clientOptions.authStrategy = authStrategy;
@@ -386,19 +391,20 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
   }
 
   protected addProxyConfig(clientOptions: ClientOptions) {
-    if (this.proxyConfig?.server !== undefined) {
-      // push the proxy server to the args
-      clientOptions.puppeteer.args.push(
-        `--proxy-server=${this.proxyConfig?.server}`,
-      );
+    const proxy = this.proxy;
+    if (!proxy) {
+      return;
+    }
+    // push the proxy server to the args, no credentials there
+    const server = `${proxy.protocol}//${proxy.host}`;
+    clientOptions.puppeteer.args.push(`--proxy-server=${server}`);
 
-      // Authenticate
-      if (this.proxyConfig?.username && this.proxyConfig?.password) {
-        clientOptions.proxyAuthentication = {
-          username: this.proxyConfig?.username,
-          password: this.proxyConfig?.password,
-        };
-      }
+    // Authenticate
+    if (proxy.username && proxy.password) {
+      clientOptions.proxyAuthentication = {
+        username: decodeURIComponent(proxy.username),
+        password: decodeURIComponent(proxy.password),
+      };
     }
   }
 
@@ -520,24 +526,25 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
   async unpair() {
     this.unpairing = true;
     this.shouldRestart = false;
+    this.whatsNewModalJob.stop();
     await this.whatsapp.unpair();
-    // Wait for unpairing to complete
-    await sleep(2_000);
   }
 
   private async end() {
+    // A late end() (e.g. on logout) must not touch the client built by a restart meanwhile
+    const client = this.whatsapp;
     this.presence = null;
     this.engineStateCheckDelayedJob.cancel();
     this.whatsNewModalJob.stop();
-    this.whatsapp?.removeAllListeners();
-    this.whatsapp?.pupBrowser?.removeAllListeners();
-    this.whatsapp?.pupPage?.removeAllListeners();
+    client?.removeAllListeners();
+    client?.pupBrowser?.removeAllListeners();
+    client?.pupPage?.removeAllListeners();
 
     try {
       // It's possible that browser yet starting
       await waitUntil(
         async () => {
-          const result = !!this.whatsapp.pupBrowser;
+          const result = !!client?.pupBrowser;
           this.logger.debug(`Browser is ready to be closed: ${result}`);
           return result;
         },
@@ -555,11 +562,11 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
     }
 
     try {
-      await promiseTimeout(this.DESTROY_TIMEOUT_MS, this.whatsapp?.destroy());
+      await promiseTimeout(this.DESTROY_TIMEOUT_MS, client?.destroy());
       this.logger.debug('Successfully destroyed whatsapp client');
     } catch (error) {
       this.logger.error(error, 'Failed to destroy whatsapp client');
-      const browser = this.whatsapp?.pupBrowser;
+      const browser = client?.pupBrowser;
       if (browser) {
         await this.kill(browser);
       }
@@ -567,7 +574,7 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
 
     try {
       // @ts-ignore
-      const strategy: AuthStrategy = this.whatsapp?.authStrategy;
+      const strategy: AuthStrategy = client?.authStrategy;
       await strategy?.destroy();
       this.logger.debug('Successfully destroyed auth strategy');
     } catch (error) {
@@ -1253,6 +1260,10 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
       request.chatId,
       'sendSeen',
     );
+    if (request.type === SendSeenType.PLAYED) {
+      await this.whatsapp.markPlayed(SendSeenMessageIds(request));
+      return;
+    }
     const chat: Chat = await this.whatsapp.getChatById(chatId);
     await chat.sendSeen();
   }
@@ -2306,6 +2317,7 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
     const media = await this.fileToMedia(status.file);
     const options = {
       caption: status.caption,
+      extra: { canBeReshared: status.canBeReshared ?? true },
     };
     return this.whatsapp.sendMessage(BROADCAST_ID, media, options);
   }
@@ -2320,6 +2332,7 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
     media.mimetype = status.file.mimetype || WAMimeType.VOICE;
     const options = {
       sendAudioAsVoice: true,
+      extra: { canBeReshared: status.canBeReshared ?? true },
     };
     return this.whatsapp.sendMessage(BROADCAST_ID, media, options);
   }
@@ -2334,6 +2347,7 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
     }
     const options = {
       caption: status.caption,
+      extra: { canBeReshared: status.canBeReshared ?? true },
     };
     return this.whatsapp.sendMessage(BROADCAST_ID, media, options);
   }
@@ -2341,7 +2355,7 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
   @Activity()
   public sendTextStatus(status: TextStatus) {
     this.checkStatusRequest(status);
-    const extra: any = {};
+    const extra: any = { canBeReshared: status.canBeReshared ?? true };
     if (status.font != null) {
       extra.fontStyle = status.font;
     }
@@ -2357,8 +2371,13 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
   public async deleteStatus(request: DeleteStatusRequest) {
     this.checkStatusRequest(request);
 
-    let messageId = request.id;
-    if (!request.id.startsWith('true_status@broadcast_')) {
+    let messageId: string;
+    const lid = this.getSessionMeInfo()?.lid;
+    if (request.id.startsWith('true_status@broadcast_')) {
+      messageId = request.id;
+    } else if (lid) {
+      messageId = `true_status@broadcast_${request.id}_${lid}`;
+    } else {
       messageId = `true_status@broadcast_${request.id}`;
     }
     return await this.whatsapp.revokeStatusMessage(messageId);
@@ -2767,6 +2786,7 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
         text: reaction.reaction,
         messageId: GetSerialized(reaction.msgId),
       },
+      _data: reaction.rawData,
     };
   }
 
@@ -2875,6 +2895,8 @@ export class WhatsappSessionWebJSCore extends WhatsappSession {
       location: this.extractLocation(message),
       vCards: message.vCards,
       replyTo: replyTo,
+      // @ts-ignore
+      isGroupStatus: Boolean(message.rawData?.isGroupStatus),
       _data: message.rawData,
     };
   }

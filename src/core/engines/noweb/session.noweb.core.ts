@@ -77,7 +77,7 @@ import { NowebInMemoryStore } from '@waha/core/engines/noweb/store/NowebInMemory
 import { NoLastMessageInChatException } from '@waha/core/engines/noweb/noweb.exceptions';
 import { NotImplementedByEngineError } from '@waha/core/exceptions';
 import { toVcardV3 } from '@waha/core/vcard';
-import { createAgentProxy } from '@waha/core/helpers.proxy';
+import { createAgentProxy } from '@waha/core/proxy/proxy.helpers';
 import type { Agent } from 'https';
 import {
   IMediaEngineProcessor,
@@ -86,12 +86,16 @@ import {
 import { MediaDownloadOptions } from '@waha/core/media/IMediaManager';
 import { LottieMediaProcessorWrapper } from '@waha/core/media/LottieMediaProcessorWrapper';
 import { QR } from '@waha/core/QR';
-import { AckToStatus, StatusToAck } from '@waha/core/utils/acks';
+import { AckToStatus, ReceiptsToAck, StatusToAck } from '@waha/core/utils/acks';
 import { pairs } from '@waha/utils/pairs';
 import { ExtractMessageKeysForRead } from '@waha/core/utils/convertors';
-import { parseMessageIdSerialized } from '@waha/core/utils/ids';
+import {
+  normalizeStatusStanzaId,
+  parseMessageIdSerialized,
+} from '@waha/core/utils/ids';
 import {
   isJidNewsletter,
+  isJidStatusBroadcast,
   jidsFromKey,
   toCusFormat,
   toJID,
@@ -151,6 +155,7 @@ import {
   MessageVideoRequest,
   MessageVoiceRequest,
   SendSeenRequest,
+  SendSeenType,
   WANumberExistResult,
 } from '@waha/structures/chatting.dto';
 import { SendListRequest } from '@waha/structures/chatting.list.dto';
@@ -256,7 +261,12 @@ import { NowebClient } from './NowebClient';
 import { INowebStore } from './store/INowebStore';
 import { NowebPersistentStore } from './store/NowebPersistentStore';
 import { NowebStorageFactoryCore } from './store/NowebStorageFactoryCore';
-import { buildMessageId, ensureNumber, extractMediaContent } from './utils';
+import {
+  buildMessageId,
+  ensureNumber,
+  extractMediaContent,
+  isGroupStatusMessage,
+} from './utils';
 import { Agents } from '@waha/core/engines/noweb/types';
 import {
   IsEditedMessage,
@@ -489,10 +499,10 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
   }
 
   protected makeProxyAgents(): Agents | undefined {
-    if (!this.proxyConfig) {
+    if (!this.proxy) {
       return undefined;
     }
-    return createAgentProxy(this.proxyConfig);
+    return createAgentProxy(this.proxy);
   }
 
   private async ensureStore() {
@@ -1694,13 +1704,18 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
       return;
     }
 
-    // Send read
-    await this.sock.readMessages(keys);
+    let ack = WAMessageAck.READ;
+    if (request.type === SendSeenType.PLAYED) {
+      ack = WAMessageAck.PLAYED;
+      await this.sock.sendReceipts(keys, 'played');
+    } else {
+      await this.sock.readMessages(keys);
+    }
 
     // Emit events for our reads
     const updates = keys.map((key) => ({
       key: key,
-      update: { status: AckToStatus(WAMessageAck.READ) },
+      update: { status: AckToStatus(ack) },
     }));
     this.sock?.ev.emit('messages.update', updates);
   }
@@ -2614,6 +2629,7 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
       text: status.text,
       linkPreview: this.getLinkPreview(status),
     };
+    this.setStatusReshare(message, status.canBeReshared);
     const jids = await this.prepareJidsForStatus(status.contacts);
     if (!status.id) {
       this.upsertMeInJIDs(jids);
@@ -2641,6 +2657,7 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
       status.caption,
     );
     message.mimetype = message.mimetype || WAMimeType.IMAGE;
+    this.setStatusReshare(message, status.canBeReshared);
     const jids = await this.prepareJidsForStatus(status.contacts);
     if (!status.id) {
       this.upsertMeInJIDs(jids);
@@ -2665,6 +2682,7 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
       message['audio'] = await this.mediaConverter.voice(message['audio']);
       message.mimetype = WAMimeType.VOICE;
     }
+    this.setStatusReshare(message, status.canBeReshared);
     const jids = await this.prepareJidsForStatus(status.contacts);
     if (!status.id) {
       this.upsertMeInJIDs(jids);
@@ -2694,6 +2712,7 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
       message['video'] = await this.mediaConverter.video(message['video']);
       message.mimetype = WAMimeType.VIDEO;
     }
+    this.setStatusReshare(message, status.canBeReshared);
     const jids = await this.prepareJidsForStatus(status.contacts);
     if (!status.id) {
       this.upsertMeInJIDs(jids);
@@ -2709,6 +2728,16 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
       jids,
       status.contacts?.length,
     );
+  }
+
+  /**
+   * Lets contacts reshare the status, on unless explicitly turned off
+   */
+  protected setStatusReshare(message: any, canBeReshared?: boolean) {
+    message.contextInfo = {
+      ...message.contextInfo,
+      featureEligibilities: { canBeReshared: canBeReshared ?? true },
+    };
   }
 
   protected prepareMessageIdForStatus(status: StatusRequest) {
@@ -3349,6 +3378,7 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
         text: reactionMessage.text,
         messageId: messageId,
       },
+      _data: message,
     };
     return reaction;
   }
@@ -3590,7 +3620,12 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
     const id = buildMessageId(message.key);
     const body = extractBody(message.message);
     const replyTo = this.extractReplyTo(message.message);
-    const ack = message.ack || StatusToAck(message.status);
+    let ack = message.ack || StatusToAck(message.status);
+    // Group receipts - use the highest participant ack as message ack
+    const receiptsAck = ReceiptsToAck(message.userReceipt);
+    if (receiptsAck !== null && receiptsAck > ack) {
+      ack = receiptsAck;
+    }
     const mediaContent = extractMediaContent(message.message);
     let source = await this.hooks.message.source.promise(message.key.id);
     source = source ?? MessageSource.APP;
@@ -3615,6 +3650,7 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
       location: extractWALocation(waproto),
       vCards: extractVCards(waproto),
       replyTo: replyTo,
+      isGroupStatus: isGroupStatusMessage(message.message),
       _data: message,
     };
   }
@@ -3630,10 +3666,15 @@ export class WhatsappSessionNoWebCore extends WhatsappSession {
     if (!quotedMessage) {
       return null;
     }
+    let id = contextInfo.stanzaId;
+    // a reply to a status quotes it from status@broadcast
+    if (id && isJidStatusBroadcast(contextInfo.remoteJid)) {
+      id = normalizeStatusStanzaId(id);
+    }
     const body = extractBody(quotedMessage);
     const mediaContent = extractMediaContent(quotedMessage);
     return {
-      id: contextInfo.stanzaId,
+      id: id,
       participant: toCusFormat(contextInfo.participant),
       body: body,
       // Media

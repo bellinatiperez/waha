@@ -16,8 +16,18 @@ export class GowsAuthFactoryCore {
 
   protected async buildPsql(store: PsqlStore, name: string): Promise<GowsAuth> {
     await store.init(name);
-    const connection = store.getSessionDbURL(name);
-    return new GowsAuthSimple(connection, 'postgres');
+    const url = store.getSessionDbURL(name);
+    // lib/pq - no sslmode means "require", it rejects "prefer" and "allow"
+    switch (url.searchParams.get('sslmode')) {
+      case 'disable':
+      case 'require':
+      case 'verify-ca':
+      case 'verify-full':
+        break;
+      default:
+        url.searchParams.delete('sslmode');
+    }
+    return new GowsAuthSimple(url.toString(), 'postgres');
   }
 
   protected async buildSqlite3(

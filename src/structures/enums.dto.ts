@@ -61,6 +61,12 @@ export enum WAHAEngine {
   ZAPO = 'ZAPO',
 }
 
+export enum ProxyScheme {
+  HTTP = 'http',
+  HTTPS = 'https',
+  SOCKS5 = 'socks5',
+}
+
 export enum WAHAPresenceStatus {
   OFFLINE = 'offline',
   ONLINE = 'online',

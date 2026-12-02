@@ -29,7 +29,7 @@
     "gows:proto": "yarn gows:proto:fetch && yarn gows:proto:build"
   },
   "dependencies": {
-    "@adiwajshing/baileys": "patch:@adiwajshing/baileys@https%3A//github.com/devlikeapro/Baileys.git%23commit=f6bf3cfdf9c9acab637e9807d0d069209aa83b7e#~/patches/baileys-ack-status-stanza.patch",
+    "@adiwajshing/baileys": "github:devlikeapro/Baileys#fork-master-2026-04-28",
     "@adiwajshing/keyed-db": "^0.2.4",
     "@aws-sdk/client-s3": "^3.633.0",
     "@aws-sdk/s3-request-presigner": "^3.633.0",
@@ -37,7 +37,7 @@
     "@bull-board/express": "^6.9.1",
     "@bull-board/nestjs": "^6.9.1",
     "@casl/ability": "^6.8.0",
-    "@figuro/chatwoot-sdk": "^1.1.17",
+    "@devlikeapro/chatwoot-sdk": "github:devlikeapro/chatwoot-sdk#master",
     "@liaoliaots/nestjs-redis": "^9",
     "@lottiefiles/dotlottie-web": "^0.72.1",
     "@modelcontextprotocol/sdk": "^1.29.0",
@@ -126,6 +126,7 @@
     "rxjs": "^7.8.1",
     "sharp": "^0.35.5",
     "shell-quote": "^1.12.0",
+    "socks-proxy-agent": "^8.0.5",
     "sqlite3": "^5.1.7",
     "swagger-ui-express": "^4.1.4",
     "tapable": "^2.2.2",

@@ -19,7 +19,7 @@ import { WhatsappSessionZapoCore } from '@waha/core/engines/zapo/session.zapo.co
 import { WhatsappSessionNoWebCore } from '@waha/core/engines/noweb/session.noweb.core';
 import { WhatsappSessionWPPCore } from '@waha/core/engines/wpp/session.wpp.core';
 import { WhatsappSessionWebJSCore } from '@waha/core/engines/webjs/session.webjs.core';
-import { getProxyConfig } from '@waha/core/helpers.proxy';
+import { getProxyConfig, getProxyUrl } from '@waha/core/proxy/proxy.helpers';
 import { MediaManager } from '@waha/core/media/MediaManager';
 import { MediaStorageFactory } from '@waha/core/media/MediaStorageFactory';
 import { LocalSessionAuthRepository } from '@waha/core/storage/LocalSessionAuthRepository';
@@ -45,6 +45,7 @@ import { WAHAWebhookSessionStatus } from '@waha/structures/webhooks.dto';
 import { DefaultMap } from '@waha/utils/DefaultMap';
 import { getPinoLogLevel, LoggerBuilder } from '@waha/utils/logging';
 import { promiseTimeout, sleep } from '@waha/utils/promiseTimeout';
+import { runDetached } from '@waha/utils/detached';
 import { complete } from '@waha/utils/reactive/complete';
 import { SwitchObservable } from '@waha/utils/reactive/SwitchObservable';
 import { getNamespace, getSessionNamespace } from '@waha/config';
@@ -337,7 +338,8 @@ export class SessionManagerCore
       return;
     }
 
-    const logger = this.log.logger.child({ session: name });
+    // Use root logger, not the request one - the session outlives the request that started it
+    const logger = PinoLogger.root.child({ session: name });
     const config = await this.sessionConfigRepository.getConfig(name);
     await this.sessionAuthRepository.init(name);
     logger.level = getPinoLogLevel(config?.debug);
@@ -353,14 +355,14 @@ export class SessionManagerCore
       storage,
       loggerBuilder.child({ name: 'MediaManager' }),
     );
-    const proxyConfig = this.getProxyConfig(name, config);
+    const proxy = this.getProxy(name, config);
     const sessionConfig: SessionParams = {
       name,
       mediaManager,
       loggerBuilder,
       printQR: this.engineConfigService.shouldPrintQR,
       sessionStore: this.store,
-      proxyConfig: proxyConfig,
+      proxy: proxy,
       sessionConfig: config,
       ignore: this.ignoreChatsConfig(config),
       media: this.config.mediaConfig,
@@ -384,23 +386,26 @@ export class SessionManagerCore
     for (const options of this.sessionPlugins.plugins(session)) {
       session.plugins.add(options);
     }
-    // Apps (may contribute their own plugins to the session)
-    try {
-      await this.appsService.beforeSessionStart(session, this.store);
-    } catch (e) {
-      logger.error(`Apps Error: ${e}`);
-      session.status = WAHASessionStatus.FAILED;
-    }
+    // The session outlives the request that started it - keep its log and trace context out
+    await runDetached(async () => {
+      // Apps (may contribute their own plugins to the session)
+      try {
+        await this.appsService.beforeSessionStart(session, this.store);
+      } catch (e) {
+        logger.error(`Apps Error: ${e}`);
+        session.status = WAHASessionStatus.FAILED;
+      }
 
-    session.plugins.attach();
+      session.plugins.attach();
 
-    // start session
-    if (session.status !== WAHASessionStatus.FAILED) {
-      await session.start();
-      logger.info('Session has been started.');
-      // Apps
-      await this.appsService.afterSessionStart(session, this.store);
-    }
+      // start session
+      if (session.status !== WAHASessionStatus.FAILED) {
+        await session.start();
+        logger.info('Session has been started.');
+        // Apps
+        await this.appsService.afterSessionStart(session, this.store);
+      }
+    });
 
     return {
       name: session.name,
@@ -478,17 +483,26 @@ export class SessionManagerCore
     this.log.info({ session: name }, `Session has been logged out.`);
   }
 
-  /**
-   * Get either session's or global proxy if defined
-   */
-  protected getProxyConfig(
+  resolveProxyConfig(
     name: string,
     config?: SessionConfig,
   ): ProxyConfig | undefined {
-    if (config?.proxy) {
-      return config.proxy;
+    const proxyConfig = config?.proxy;
+    if (proxyConfig) {
+      return proxyConfig;
     }
     return getProxyConfig(this.config, this.sessions, name);
+  }
+
+  /**
+   * Get either session's or global proxy if defined
+   */
+  protected getProxy(name: string, config?: SessionConfig): URL | undefined {
+    const proxyConfig = this.resolveProxyConfig(name, config);
+    if (!proxyConfig?.server) {
+      return undefined;
+    }
+    return getProxyUrl(proxyConfig);
   }
 
   getSession(name: string): WhatsappSession {

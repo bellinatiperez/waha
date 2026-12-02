@@ -3,9 +3,10 @@ import {
   addSuffix,
   changeDatabasePsql,
   PsqlConnectionConfig,
-  stringifyPsql,
+  toPsqlURL,
 } from '@waha/core/storage/psql/PsqlConnectionConfig';
 import Knex from 'knex';
+import type { ConnectionOptions } from 'tls';
 
 const PostgreSQLKnexConfig: Knex.Knex.Config = {
   client: 'pg',
@@ -32,10 +33,7 @@ export class PsqlStore extends DataStore {
     private sessionNamespace: string,
   ) {
     super();
-    this.main = Knex({
-      connection: config,
-      ...PostgreSQLKnexConfig,
-    });
+    this.main = this.buildKnex(config);
   }
 
   async init(sessionName?: string): Promise<void> {
@@ -47,10 +45,7 @@ export class PsqlStore extends DataStore {
       await this.upsertDatabase(dbName);
       const config = changeDatabasePsql(this.config, dbName);
       addSuffix(config, 'Sessions');
-      this.knex = Knex({
-        connection: config,
-        ...PostgreSQLKnexConfig,
-      });
+      this.knex = this.buildKnex(config);
     } else {
       const dbName = this.getSessionDbName(sessionName);
       await this.upsertDatabase(dbName);
@@ -106,18 +101,43 @@ export class PsqlStore extends DataStore {
     await this.removeDatabase(dbname);
   }
 
-  public getSessionDbURL(name): string {
+  public getSessionDbURL(name): URL {
     const dbname = this.getSessionDbName(name);
     const config = changeDatabasePsql(this.config, dbname);
-    return stringifyPsql(config);
+    return toPsqlURL(config);
   }
 
   public buildSessionKnex(name: string, suffix: string): Knex.Knex {
     const dbName = this.getSessionDbName(name);
     const config = changeDatabasePsql(this.config, dbName);
     addSuffix(config, suffix);
+    return this.buildKnex(config);
+  }
+
+  private buildKnex(config: PsqlConnectionConfig): Knex.Knex {
+    let ssl: boolean | ConnectionOptions;
+    switch (config.sslmode) {
+      case 'disable':
+        ssl = false;
+        break;
+      case 'verify-ca':
+        ssl = {
+          rejectUnauthorized: true,
+          checkServerIdentity: () => undefined,
+        };
+        break;
+      case 'verify-full':
+        ssl = { rejectUnauthorized: true };
+        break;
+      case 'require':
+      case 'prefer':
+      case 'allow':
+      case null:
+      default:
+        ssl = { rejectUnauthorized: false };
+    }
     return Knex({
-      connection: config,
+      connection: { ...config, ssl: ssl },
       ...PostgreSQLKnexConfig,
     });
   }
