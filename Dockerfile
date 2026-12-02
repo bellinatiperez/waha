@@ -1,4 +1,4 @@
-ARG NODE_IMAGE_TAG=24.11-bookworm-slim
+ARG NODE_IMAGE_TAG=24.22-bookworm-slim
 ARG GOLANG_IMAGE_TAG=1.24-bookworm
 
 #
@@ -16,10 +16,11 @@ RUN apt-get update && \
 WORKDIR /git
 COPY package.json .
 COPY yarn.lock .
+COPY .yarnrc.yml .
+COPY patches ./patches
 ENV YARN_CHECKSUM_BEHAVIOR=update
 
 RUN npm install -g corepack && corepack enable
-RUN yarn set version 4.9.2
 RUN yarn install
 
 # App
@@ -42,6 +43,15 @@ RUN if [ "$(uname -m)" = "x86_64" ]; then \
         cd /git/node_modules/sharp && \
         PATH="/git/node_modules/.bin:$PATH" CFLAGS="-march=x86-64" CXXFLAGS="-march=x86-64" node install/build.js; \
     fi
+
+#
+# Unit tests
+# Not part of the release chain, run with:
+# docker build --target test .
+#
+FROM build AS test
+ENV CI=true
+RUN yarn test
 
 #
 # Dashboard
@@ -181,7 +191,7 @@ RUN if [ "$USE_BROWSER" = "chromium" ]; then \
 # 404s - fall back to the current stable build when that happens.
 # Available versions:
 # https://www.ubuntuupdates.org/package/google_chrome/stable/main/base/google-chrome-stable
-ARG CHROME_VERSION="151.0.7922.75-1"
+ARG CHROME_VERSION="152.0.7977.82-1"
 ARG OPUSTAGS_VERSION="1.10.1"
 RUN if [ "$USE_BROWSER" = "chrome" ]; then \
         { wget --no-verbose -O /tmp/chrome.deb https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}_amd64.deb \

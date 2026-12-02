@@ -20,7 +20,6 @@ import { WhatsappSessionNoWebCore } from '@waha/core/engines/noweb/session.noweb
 import { WhatsappSessionWPPCore } from '@waha/core/engines/wpp/session.wpp.core';
 import { WhatsappSessionWebJSCore } from '@waha/core/engines/webjs/session.webjs.core';
 import { getProxyConfig } from '@waha/core/helpers.proxy';
-import { WebhookConductor } from '@waha/core/integrations/webhooks/WebhookConductor';
 import { MediaManager } from '@waha/core/media/MediaManager';
 import { MediaStorageFactory } from '@waha/core/media/MediaStorageFactory';
 import { LocalSessionAuthRepository } from '@waha/core/storage/LocalSessionAuthRepository';
@@ -69,10 +68,11 @@ import {
   SessionDTO,
   SessionInfo,
 } from '../structures/sessions.dto';
-import { WebhookConfig } from '../structures/webhooks.config.dto';
 import { populateSessionInfo, SessionManager } from './abc/manager.abc';
+
 import { SessionParams, WhatsappSession } from './abc/session.abc';
 import { EngineConfigService } from './config/EngineConfigService';
+import { SessionPluginsService } from '@waha/plugins/SessionPluginsService';
 
 const ALL = '*';
 
@@ -102,6 +102,7 @@ export class SessionManagerCore
     gowsConfigService: GowsEngineConfigService,
     log: PinoLogger,
     private mediaStorageFactory: MediaStorageFactory,
+    private sessionPlugins: SessionPluginsService,
     @Inject(AppsService)
     appsService: IAppsService,
   ) {
@@ -348,11 +349,10 @@ export class SessionManagerCore
     );
     await storage.init();
     const mediaManager = new MediaManager(
+      name,
       storage,
-      this.config.mimetypes,
       loggerBuilder.child({ name: 'MediaManager' }),
     );
-    const webhook = new WebhookConductor(loggerBuilder);
     const proxyConfig = this.getProxyConfig(name, config);
     const sessionConfig: SessionParams = {
       name,
@@ -363,6 +363,7 @@ export class SessionManagerCore
       proxyConfig: proxyConfig,
       sessionConfig: config,
       ignore: this.ignoreChatsConfig(config),
+      media: this.config.mediaConfig,
     };
     if (this.EngineClass === WhatsappSessionWebJSCore) {
       sessionConfig.engineConfig = this.webjsEngineConfigService.getConfig();
@@ -371,24 +372,27 @@ export class SessionManagerCore
     } else if (this.EngineClass === WhatsappSessionGoWSCore) {
       sessionConfig.engineConfig = this.gowsConfigService.getConfig();
     } else if (this.EngineClass === WhatsappSessionNoWebCore) {
-      sessionConfig.engineConfig = this.nowebEngineConfigService.getConfig();
+      sessionConfig.engineConfig =
+        await this.nowebEngineConfigService.getConfig();
     }
     // @ts-ignore
     const session = new this.EngineClass(sessionConfig);
     this.sessions[name] = session;
     this.updateSessions();
 
-    // configure webhooks
-    const webhooks = this.getWebhooks(config);
-    webhook.configure(session, webhooks);
-
-    // Apps
+    // Plugins
+    for (const options of this.sessionPlugins.plugins(session)) {
+      session.plugins.add(options);
+    }
+    // Apps (may contribute their own plugins to the session)
     try {
       await this.appsService.beforeSessionStart(session, this.store);
     } catch (e) {
       logger.error(`Apps Error: ${e}`);
       session.status = WAHASessionStatus.FAILED;
     }
+
+    session.plugins.attach();
 
     // start session
     if (session.status !== WAHASessionStatus.FAILED) {
@@ -475,21 +479,6 @@ export class SessionManagerCore
   }
 
   /**
-   * Combine per session and global webhooks
-   */
-  private getWebhooks(config: SessionConfig) {
-    let webhooks: WebhookConfig[] = [];
-    if (config?.webhooks) {
-      webhooks = webhooks.concat(config.webhooks);
-    }
-    const globalWebhookConfig = this.config.getWebhookConfig();
-    if (globalWebhookConfig) {
-      webhooks.push(globalWebhookConfig);
-    }
-    return webhooks;
-  }
-
-  /**
    * Get either session's or global proxy if defined
    */
   protected getProxyConfig(
@@ -516,28 +505,19 @@ export class SessionManagerCore
   /**
    * Get all runtime sessions
    */
-  private getRuntimeSessions(name: string = null): SessionInfo[] {
+  private async getRuntimeSessions(
+    name: string = null,
+  ): Promise<SessionInfo[]> {
     let names = Object.keys(this.sessions);
     if (name) {
       names = names.filter((n) => n === name);
     }
-    const sessions = names.map((sessionName) => {
-      const status = this.sessions[sessionName].status;
-      const sessionConfig = this.sessions[sessionName].sessionConfig;
-      const me = this.sessions[sessionName].getSessionMeInfo();
-      return {
-        name: sessionName,
-        status: status,
-        config: sessionConfig,
-        me: me,
-        restriction: this.sessions[sessionName].getRestriction(),
-        presence: this.sessions[sessionName].presence,
-        timestamps: {
-          activity: this.sessions[sessionName].getLastActivityTimestamp(),
-        },
-      };
+    const sessions = names.map(async (sessionName) => {
+      const session = this.sessions[sessionName];
+      const info = await session.getSessionInfo();
+      return { ...info, restriction: session.getRestriction() };
     });
-    return sessions;
+    return await Promise.all(sessions);
   }
 
   /**
@@ -571,7 +551,7 @@ export class SessionManagerCore
   }
 
   async getSessions(all: boolean): Promise<SessionInfo[]> {
-    const runtimeSessions = this.getRuntimeSessions();
+    const runtimeSessions = await this.getRuntimeSessions();
     let offlineSessions: SessionInfo[] = [];
     if (all) {
       offlineSessions = await this.getOfflineSessions();
@@ -598,7 +578,7 @@ export class SessionManagerCore
     let session: SessionDetailedInfo = null;
 
     // Try to find session in runtime sessions
-    const runtimeSessions = this.getRuntimeSessions(name);
+    const runtimeSessions = await this.getRuntimeSessions(name);
     if (runtimeSessions.length === 1) {
       session = runtimeSessions[0];
     }

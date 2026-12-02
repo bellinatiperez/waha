@@ -18,6 +18,7 @@ import { WebSocket } from '@waha/nestjs/ws/ws';
 import { WAHAEvents, WAHAEventsWild } from '@waha/structures/enums.dto';
 import { EventWildUnmask } from '@waha/utils/events';
 import { generatePrefixedId } from '@waha/utils/ids';
+import { redactApiKeyInUrl } from '@waha/utils/logging';
 import { IncomingMessage } from 'http';
 import { URL } from 'url';
 import { Server } from 'ws';
@@ -72,13 +73,14 @@ export class WebsocketGatewayCore
   ): Promise<any> {
     // wsc - websocket client
     socket.id = generatePrefixedId('wsc');
+    const url = redactApiKeyInUrl(request.url);
 
     const user = await this.auth.validateRequest(request);
     if (!user) {
       // Not authorized - close connection
       socket.close(WebSocketCloseCode.POLICY_VIOLATION, 'Unauthorized');
       this.logger.debug(
-        `Unauthorized websocket connection attempt: ${request.url} - ${socket.id}`,
+        `Unauthorized websocket connection attempt: ${url} - ${socket.id}`,
       );
       return;
     }
@@ -96,8 +98,8 @@ export class WebsocketGatewayCore
       return;
     }
 
-    this.logger.debug(`New client connected: ${request.url} - ${socket.id}`);
-    const events: WAHAEvents[] = params.events;
+    this.logger.debug(`New client connected: ${url} - ${socket.id}`);
+    const events = params.events as WAHAEvents[];
     this.logger.debug(
       `Client connected to session: '${session}', events: ${events}, ${socket.id}`,
     );
@@ -131,8 +133,13 @@ export class WebsocketGatewayCore
     const paramsEvents = query.getAll('events');
     const eventsRaw = paramsEvents.length > 0 ? paramsEvents : ['*'];
     const eventsList = eventsRaw.flatMap((value) => value.split(','));
-    const events = this.eventUnmask.unmask(eventsList);
-    return { session, events };
+    const result = this.eventUnmask.unmask(eventsList);
+    if (result.unknown.length > 0) {
+      this.logger.warn(
+        `Ignoring unknown websocket events: ${result.unknown.join(', ')}`,
+      );
+    }
+    return { session, events: result.events };
   }
 
   handleDisconnect(socket: WebSocket): any {
