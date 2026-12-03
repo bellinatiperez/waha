@@ -2,8 +2,11 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { Activity } from '@waha/core/abc/activity';
-import { WhatsappSession } from '@waha/core/abc/session.abc';
+import { Activity } from '@waha/core/abc/session.hooks.activity';
+import {
+  ensureSuffix,
+  WhatsappSession,
+} from '@waha/core/abc/session.abc';
 import { NotImplementedByEngineError } from '@waha/core/exceptions';
 import { QR } from '@waha/core/QR';
 import { parseMessageIdSerialized } from '@waha/core/utils/ids';
@@ -713,19 +716,19 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
    */
   @Activity()
   async sendText(request: MessageTextRequest) {
-    const chatId = toJID(this.ensureSuffix(request.chatId));
+    const chatId = toJID(ensureSuffix(request.chatId));
     return this.publish(chatId, { type: 'text', text: request.text });
   }
 
   @Activity()
   async startTyping(request: ChatRequest): Promise<void> {
-    const chatId = toJID(this.ensureSuffix(request.chatId));
+    const chatId = toJID(ensureSuffix(request.chatId));
     await this.client.presence.sendChatstate(chatId, { state: 'composing' });
   }
 
   @Activity()
   async stopTyping(request: ChatRequest) {
-    const chatId = toJID(this.ensureSuffix(request.chatId));
+    const chatId = toJID(ensureSuffix(request.chatId));
     await this.client.presence.sendChatstate(chatId, { state: 'paused' });
   }
 
@@ -770,7 +773,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
     return {
       quote: {
         id: key.id,
-        remoteJid: toJID(this.ensureSuffix(request.chatId)),
+        remoteJid: toJID(ensureSuffix(request.chatId)),
         participant: key.participant,
       },
     };
@@ -778,7 +781,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   async sendImage(request: MessageImageRequest) {
-    const chatId = toJID(this.ensureSuffix(request.chatId));
+    const chatId = toJID(ensureSuffix(request.chatId));
     const media = await this.fileToMedia(request.file);
     return this.publish(
       chatId,
@@ -794,7 +797,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   async sendFile(request: MessageFileRequest) {
-    const chatId = toJID(this.ensureSuffix(request.chatId));
+    const chatId = toJID(ensureSuffix(request.chatId));
     const media = await this.fileToMedia(request.file);
     return this.publish(
       chatId,
@@ -811,7 +814,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   async sendVoice(request: MessageVoiceRequest) {
-    const chatId = toJID(this.ensureSuffix(request.chatId));
+    const chatId = toJID(ensureSuffix(request.chatId));
     let media = await this.fileToMedia(request.file);
     let mimetype = request.file.mimetype;
     if (request.convert) {
@@ -832,7 +835,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   async sendLocation(request: MessageLocationRequest) {
-    const chatId = toJID(this.ensureSuffix(request.chatId));
+    const chatId = toJID(ensureSuffix(request.chatId));
     return this.publish(
       chatId,
       {
@@ -848,7 +851,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   async reply(request: MessageReplyRequest) {
-    const chatId = toJID(this.ensureSuffix(request.chatId));
+    const chatId = toJID(ensureSuffix(request.chatId));
     return this.publish(
       chatId,
       { type: 'text', text: request.text },
@@ -859,7 +862,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
   @Activity()
   async setReaction(request: MessageReactionRequest) {
     const key = parseMessageIdSerialized(request.messageId);
-    const chatId = toJID(this.ensureSuffix(key.remoteJid));
+    const chatId = toJID(ensureSuffix(key.remoteJid));
     // An empty emoji revokes the reaction, which is what WAHA sends too.
     await this.client.message.send(chatId, {
       type: 'reaction',
@@ -875,7 +878,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   async sendSeen(request: SendSeenRequest) {
-    const chatId = toJID(this.ensureSuffix(request.chatId));
+    const chatId = toJID(ensureSuffix(request.chatId));
     const key = parseMessageIdSerialized(request.messageId, true);
     await this.client.message.sendReceipt(chatId, key.id, {
       type: 'read',
@@ -885,7 +888,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   async fetchContactProfilePicture(id: string): Promise<string | null> {
-    const jid = toJID(this.ensureSuffix(id));
+    const jid = toJID(ensureSuffix(id));
     const picture = await this.client.profile.getProfilePicture(jid);
     return picture?.url ?? null;
   }
@@ -969,7 +972,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   protected toParticipantJids(request: ParticipantsRequest): string[] {
     return request.participants.map((participant) =>
-      toJID(this.ensureSuffix(participant.id)),
+      toJID(ensureSuffix(participant.id)),
     );
   }
 
@@ -985,58 +988,58 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   public async getGroup(id) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     const metadata = await this.client.group.queryGroupMetadata(groupJid);
     return this.toGroupInfo(metadata);
   }
 
   @Activity()
   public async leaveGroup(id) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     await this.client.group.leaveGroup([groupJid]);
   }
 
   @Activity()
   public async setSubject(id, subject) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     await this.client.group.setSubject(groupJid, subject);
   }
 
   @Activity()
   public async setDescription(id, description) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     await this.client.group.setDescription(groupJid, description);
   }
 
   @Activity()
   public async setMemberAddMode(id, value) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     await this.client.group.setMemberAddMode(groupJid, value);
   }
 
   @Activity()
   public async getInviteCode(id): Promise<string> {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     return this.client.group.queryInviteCode(groupJid);
   }
 
   @Activity()
   public async revokeInviteCode(id): Promise<string> {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     const result = await this.client.group.revokeInvite(groupJid);
     return result?.code;
   }
 
   @Activity()
   public async getParticipants(id) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     const metadata = await this.client.group.queryGroupMetadata(groupJid);
     return metadata.participants;
   }
 
   @Activity()
   public async addParticipants(id, request: ParticipantsRequest) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     return this.client.group.addParticipants(
       groupJid,
       this.toParticipantJids(request),
@@ -1045,7 +1048,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   public async removeParticipants(id, request: ParticipantsRequest) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     return this.client.group.removeParticipants(
       groupJid,
       this.toParticipantJids(request),
@@ -1054,7 +1057,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   public async promoteParticipantsToAdmin(id, request: ParticipantsRequest) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     return this.client.group.promoteParticipants(
       groupJid,
       this.toParticipantJids(request),
@@ -1063,7 +1066,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   public async demoteParticipantsToUser(id, request: ParticipantsRequest) {
-    const groupJid = toJID(this.ensureSuffix(id));
+    const groupJid = toJID(ensureSuffix(id));
     return this.client.group.demoteParticipants(
       groupJid,
       this.toParticipantJids(request),
@@ -1102,13 +1105,13 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
         `ZAPO engine doesn't support the '${presence}' presence for a chat`,
       );
     }
-    const jid = toJID(this.ensureSuffix(chatId));
+    const jid = toJID(ensureSuffix(chatId));
     await this.client.presence.sendChatstate(jid, chatstate);
   }
 
   @Activity()
   public async subscribePresence(id: string): Promise<any> {
-    const jid = toJID(this.ensureSuffix(id));
+    const jid = toJID(ensureSuffix(id));
     await this.client.presence.subscribe(jid);
   }
 
@@ -1138,19 +1141,19 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   public async deleteChat(chatId) {
-    const jid = toJID(this.ensureSuffix(chatId));
+    const jid = toJID(ensureSuffix(chatId));
     await this.client.chat.deleteChat(jid);
   }
 
   @Activity()
   public async archiveChat(chatId) {
-    const jid = toJID(this.ensureSuffix(chatId));
+    const jid = toJID(ensureSuffix(chatId));
     await this.client.chat.setChatArchive(jid, true);
   }
 
   @Activity()
   public async unarchiveChat(chatId) {
-    const jid = toJID(this.ensureSuffix(chatId));
+    const jid = toJID(ensureSuffix(chatId));
     await this.client.chat.setChatArchive(jid, false);
   }
 
@@ -1159,7 +1162,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
    */
   @Activity()
   public async getContact(query: ContactQuery) {
-    const jid = toJID(this.ensureSuffix(query.contactId));
+    const jid = toJID(ensureSuffix(query.contactId));
     const contact = await this.sessionStores().contacts.getByJid(jid);
     if (!contact) {
       // Returning null would answer 200 with an empty body - the contact
@@ -1183,7 +1186,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
   ): Promise<{
     about: string;
   }> {
-    const jid = toJID(this.ensureSuffix(query.contactId));
+    const jid = toJID(ensureSuffix(query.contactId));
     const status = await this.client.profile.getStatus(jid);
     return { about: status?.status ?? null };
   }
@@ -1212,7 +1215,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
   public async findLIDByPhoneNumber(
     phoneNumber: string,
   ): Promise<LidToPhoneNumber> {
-    const pnJid = toJID(this.ensureSuffix(phoneNumber));
+    const pnJid = toJID(ensureSuffix(phoneNumber));
     const contact = await this.sessionStores().contacts.getByPhoneNumber(pnJid);
     const lid = contact?.lid ?? (isLidUser(contact?.jid) ? contact?.jid : null);
     return {
@@ -1223,13 +1226,13 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
 
   @Activity()
   public async blockContact(request: ContactRequest) {
-    const jid = toJID(this.ensureSuffix(request.contactId));
+    const jid = toJID(ensureSuffix(request.contactId));
     await this.client.privacy.blockUser(jid);
   }
 
   @Activity()
   public async unblockContact(request: ContactRequest) {
-    const jid = toJID(this.ensureSuffix(request.contactId));
+    const jid = toJID(ensureSuffix(request.contactId));
     await this.client.privacy.unblockUser(jid);
   }
 
@@ -1256,7 +1259,7 @@ export class WhatsappSessionZapoCore extends WhatsappSession {
     }
     return {
       numberExists: true,
-      chatId: toCusFormat(contact.jid ?? toJID(this.ensureSuffix(phone))),
+      chatId: toCusFormat(contact.jid ?? toJID(ensureSuffix(phone))),
     };
   }
 

@@ -1,4 +1,8 @@
-import { WebJSPresence } from '@waha/core/engines/webjs/types';
+import {
+  WebJSPresence,
+  WebJSPresenceUpdate,
+  WebJSGroupMemberTag,
+} from '@waha/core/engines/webjs/types';
 import { GetSerialized } from '@waha/core/utils/serialized';
 import { GetChatMessagesFilter } from '@waha/structures/chats.dto';
 import { Label } from '@waha/structures/labels.dto';
@@ -8,6 +12,7 @@ import { TextStatus } from '@waha/structures/status.dto';
 import { sleep } from '@waha/utils/promiseTimeout';
 import { EventEmitter } from 'events';
 import * as lodash from 'lodash';
+import { Logger } from 'pino';
 import { Page } from 'puppeteer';
 import { Client, Events, Message as WebjsMessage } from 'whatsapp-web.js';
 import { Message } from 'whatsapp-web.js/src/structures';
@@ -93,21 +98,31 @@ function extractReactionsByMessageKey(
 export class WebjsClientCore extends Client {
   public events = new EventEmitter();
   private wpage: WPage = null;
+  private injecting: Promise<void> = null;
 
   constructor(
     options,
     protected tags: boolean,
+    protected logger: Logger,
   ) {
     super(options);
     // Wait until it's READY and inject more utils
-    this.on(Events.AUTHENTICATED, async () => {
-      await this.attachCustomEventListeners();
-      await this.injectWaha();
-    });
-    this.on(Events.READY, async () => {
-      await this.attachCustomEventListeners();
-      await this.injectWaha();
-    });
+    // AUTHENTICATED and READY fire back to back - run one injection for both
+    this.on(Events.AUTHENTICATED, () => this.injectUtils());
+    this.on(Events.READY, () => this.injectUtils());
+  }
+
+  private injectUtils(): Promise<void> {
+    if (this.injecting) {
+      return this.injecting;
+    }
+    this.injecting = this.attachCustomEventListeners()
+      .then(() => this.injectWaha())
+      .catch((err) => this.logger.error(err, 'Failed to inject utils'))
+      .finally(() => {
+        this.injecting = null;
+      });
+    return this.injecting;
   }
 
   async initialize() {
@@ -128,19 +143,37 @@ export class WebjsClientCore extends Client {
   }
 
   /**
-   * @result indicating whether the UX fresh look was successfully hidden.
+   * @result indicating whether the "What's New" auto-modal was prevented or dismissed.
    */
-  hideUXFreshLook(): Promise<boolean> {
+  hideWhatsNewModal(): Promise<boolean> {
     return this.pupPage.evaluate(() => {
-      const WAWebUserPrefsUiRefresh = window.require('WAWebUserPrefsUiRefresh');
-      if (!WAWebUserPrefsUiRefresh) {
+      // Module registry is not available until the app bundle has loaded
+      if (typeof window.require !== 'function') {
         return false;
       }
-      if (WAWebUserPrefsUiRefresh.getUiRefreshNuxAcked()) {
+      // user prefs are not writable before login, and the logged-out page lacks the modal modules
+      const WAWebUserPrefsMeUser = window.require('WAWebUserPrefsMeUser');
+      if (!WAWebUserPrefsMeUser?.getMaybeMePnUser()) {
         return false;
       }
-      WAWebUserPrefsUiRefresh.incrementNuxViewCount();
-      WAWebUserPrefsUiRefresh.setUiRefreshNuxAcked(true);
+      // Its WAWebNuxCoolOff dependency loads in a later chunk - retry on the next tick
+      const WAWebWhatsNewNux = window.require('WAWebWhatsNewNux');
+      if (!WAWebWhatsNewNux) {
+        return false;
+      }
+      // The app checks the cool-off with AB-prop driven days (15 or 30)
+      const WAWebWhatsNewGatingUtils = window.require(
+        'WAWebWhatsNewGatingUtils',
+      );
+      const days =
+        WAWebWhatsNewGatingUtils?.getWhatsNewAutoModalCooldownDays?.();
+      const nux = WAWebWhatsNewNux.createWhatsNewNux(days);
+      if (!nux.shouldShow()) {
+        return false;
+      }
+      // Bump the dismiss count and start the cool-off, so the app never auto-opens the modal
+      nux.dismiss();
+      // If the modal has already opened - close the topmost modal (no-op when nothing is open)
       const WAWebModalManager = window.require('WAWebModalManager');
       WAWebModalManager.ModalManager.close();
       return true;
@@ -156,9 +189,157 @@ export class WebjsClientCore extends Client {
         return;
       },
     );
+    await exposeFunctionIfAbsent(
+      this.pupPage,
+      'onPresenceUpdate',
+      (data: WebJSPresenceUpdate) => {
+        this.events.emit('presence.update', data);
+        return;
+      },
+    );
+    await exposeFunctionIfAbsent(
+      this.pupPage,
+      'onGroupMemberTag',
+      (data: WebJSGroupMemberTag) => {
+        this.events.emit('group.member-tag', data);
+        return;
+      },
+    );
+    await this.attachPresenceEvents();
+    await this.attachMemberTagEvents();
     if (this.tags) {
       await this.attachTagsEvents();
     }
+  }
+
+  /**
+   * Presence lands in PresenceCollection on the main thread even when WhatsApp runs comms in a worker,
+   * so listen to the models instead of raw stanzas
+   */
+  async attachPresenceEvents() {
+    await this.pupPage.evaluate(() => {
+      // @ts-ignore
+      if (window.presenceEventsOn) {
+        return;
+      }
+      // @ts-ignore
+      window.presenceEventsOn = true;
+
+      const d = require;
+      const PresenceCollection = d(
+        'WAWebPresenceCollection',
+      ).PresenceCollection;
+      const WAWebApiContact = d('WAWebApiContact');
+
+      // Prefer the phone number id when the LID mapping is known
+      const toId = (wid) => {
+        let id = wid;
+        if (wid.isLid()) {
+          id = WAWebApiContact.getPhoneNumber(wid) ?? wid;
+        }
+        // @ts-ignore
+        return window.WWebJS.GetSerialized(id);
+      };
+
+      const toPresences = (presence) => {
+        if (!presence.isGroup) {
+          return [
+            {
+              participant: toId(presence.id),
+              lastSeen: presence.chatstate.t,
+              state: presence.chatstate.type,
+            },
+          ];
+        }
+        return presence.chatstates
+          .getModelsArray()
+          .filter((chatstate) => !!chatstate.type)
+          .map((chatstate) => {
+            return {
+              participant: toId(chatstate.id),
+              lastSeen: chatstate.t,
+              state: chatstate.type,
+            };
+          });
+      };
+
+      // type and t change in one set() - coalesce into a single event per presence
+      const pending = new Set<any>();
+      const flush = () => {
+        for (const presence of pending) {
+          // @ts-ignore
+          window.onPresenceUpdate({
+            id: toId(presence.id),
+            presences: toPresences(presence),
+          });
+        }
+        pending.clear();
+      };
+
+      const findPresence = (chatstate) => {
+        const presence = PresenceCollection.get(chatstate.id);
+        if (presence && presence.chatstate === chatstate) {
+          return presence;
+        }
+        // Group chatstate id is the participant, not the group
+        return PresenceCollection.getModelsArray().find(
+          (model) => model.chatstate === chatstate,
+        );
+      };
+
+      PresenceCollection.on(
+        'change:chatstate.type change:chatstate.t',
+        (chatstate) => {
+          const presence = findPresence(chatstate);
+          if (!presence || !presence.hasData) {
+            return;
+          }
+          if (pending.size === 0) {
+            queueMicrotask(flush);
+          }
+          pending.add(presence);
+        },
+      );
+    });
+  }
+
+  async attachMemberTagEvents() {
+    await this.pupPage.evaluate(() => {
+      // @ts-ignore
+      if (window.memberTagEventsOn) {
+        return;
+      }
+      // @ts-ignore
+      window.memberTagEventsOn = true;
+
+      const d = require;
+      // @ts-ignore
+      const collection = window.WWebJS.getMemberLabelCollection();
+      const { createWid } = d('WAWebWidFactory');
+      const { toPn } = d('WAWebLidMigrationUtils');
+
+      // Members are keyed by lid, participants are reported by phone number when known
+      const emit = (model, tag) => {
+        const memberWid = createWid(model.id.member);
+        const pn = toPn(memberWid);
+        // @ts-ignore
+        window.onGroupMemberTag({
+          // @ts-ignore
+          group: window.WWebJS.GetSerialized(createWid(model.id.chatId)),
+          // @ts-ignore
+          participant: window.WWebJS.GetSerialized(pn ?? memberWid),
+          // @ts-ignore
+          pn: pn ? window.WWebJS.GetSerialized(pn) : null,
+          tag: tag,
+          timestamp: model.lastEditTimestamp,
+        });
+      };
+      // A removed tag arrives as an empty label
+      collection.on('add change:label', (model) =>
+        emit(model, model.label || null),
+      );
+      collection.on('remove', (model) => emit(model, null));
+    });
   }
 
   async attachTagsEvents() {
@@ -168,7 +349,7 @@ export class WebjsClientCore extends Client {
         return;
       }
 
-      const tags = ['receipt', 'presence', 'chatstate'];
+      const tags = ['receipt'];
       const WAWap = window.require('WAWap');
       // @ts-ignore
       window.decodeStanzaBack = WAWap.decodeStanza;
@@ -193,9 +374,14 @@ export class WebjsClientCore extends Client {
   async setPushName(name: string) {
     await this.ensureWahaInjected();
     await this.pupPage.evaluate(async (pushName) => {
-      return await window
-        .require('WAWebSetPushnameConnAction')
-        .setPushname(pushName);
+      // @ts-ignore
+      const WAWebSetPushnameConnAction = await window.WWebJS.requireLazy(
+        'WAWebSetPushnameConnAction',
+        {
+          'WAWebProfileDrawer.react': 'WAWebProfileDrawerLoadableRequireBundle',
+        },
+      );
+      return await WAWebSetPushnameConnAction.setPushname(pushName);
     }, name);
     if (this.info) {
       this.info.pushname = name;
@@ -209,6 +395,8 @@ export class WebjsClientCore extends Client {
         await Socket.logout();
       }
     });
+    // Socket.logout is fire-and-forget - give it time to send the unpair request
+    await sleep(5_000);
   }
 
   async createLabel(name: string, color: number): Promise<number> {
@@ -230,19 +418,30 @@ export class WebjsClientCore extends Client {
     return await this.pupPage.evaluate(async (label) => {
       return await window
         .require('WAWebBizLabelEditingAction')
-        .labelDeleteAction(label.id, label.name, label.color);
+        .labelDeleteAction({
+          color: label.color,
+          labelId: label.id,
+          name: label.name,
+        });
     }, label);
   }
 
   async updateLabel(label: Label) {
     await this.ensureWahaInjected();
     return await this.pupPage.evaluate(async (label) => {
-      return await window.require('WAWebBizLabelEditingAction').labelEditAction(
-        label.id,
-        label.name,
-        undefined, // predefinedId
-        label.color,
-      );
+      const predefinedId = window
+        .require('WAWebLabelConstants')
+        .mapLabelNameToPredefinedId(label.name);
+      return await window
+        .require('WAWebBizLabelEditingAction')
+        .labelEditAction(
+          label.id,
+          label.name,
+          predefinedId,
+          label.color,
+          label.isActive,
+          label.type,
+        );
     }, label);
   }
 
@@ -597,45 +796,72 @@ export class WebjsClientCore extends Client {
   /**
    * Presences methods
    */
-  public async subscribePresence(chatId: string): Promise<void> {
-    await this.pupPage.evaluate(async (chatId) => {
-      const d = require;
-      const WidFactory = d('WAWebWidFactory');
 
-      const wid = WidFactory.createWidFromWidLike(chatId);
-      const chat = d('WAWebChatCollection').ChatCollection.get(wid);
-      const tc = chat == null ? void 0 : chat.getTcToken();
-      await d('WAWebContactPresenceBridge').subscribePresence(wid, tc);
+  /**
+   * WhatsApp keys 1:1 presence by LID on LID-migrated accounts, so map @c.us to the current LID when known
+   */
+  private async getPresenceKey(chatId: string): Promise<string> {
+    return await this.pupPage.evaluate((chatId) => {
+      const d = require;
+      const wid = d('WAWebWidFactory').createWidFromWidLike(chatId);
+      if (wid.isGroup() || wid.isLid()) {
+        return chatId;
+      }
+      const lid = d('WAWebApiContact').getCurrentLid(wid);
+      if (!lid) {
+        return chatId;
+      }
+      // @ts-ignore
+      return window.WWebJS.GetSerialized(lid);
     }, chatId);
   }
 
-  private async getCurrentPresence(chatId: string): Promise<WebJSPresence[]> {
-    const result = await this.pupPage.evaluate(async (chatId) => {
+  public async subscribePresence(chatId: string): Promise<void> {
+    const key = await this.getPresenceKey(chatId);
+    await this.pupPage.evaluate(async (chatId) => {
       const d = require;
-      const WidFactory = d('WAWebWidFactory');
-      const PresenceCollection = d(
-        'WAWebPresenceCollection',
-      ).PresenceCollection;
-      const wid = WidFactory.createWidFromWidLike(chatId);
-      const presence = PresenceCollection.get(wid);
-      if (!presence) {
-        return [];
-      }
-      let chatstates = [];
-      if (chatId.endsWith('@c.us')) {
-        chatstates = [presence.chatstate];
-      } else {
-        chatstates = presence.chatstates.getModelsArray();
-      }
-      return chatstates.map((chatstate) => {
-        return {
-          // @ts-ignore
-          participant: window.WWebJS.GetSerialized(chatstate.id),
-          lastSeen: chatstate.t,
-          state: chatstate.type,
-        };
-      });
-    }, chatId);
+      const wid = d('WAWebWidFactory').createWidFromWidLike(chatId);
+      // find() subscribes user or group presence the same way the app does
+      await d('WAWebPresenceCollection').PresenceCollection.find(wid);
+    }, key);
+  }
+
+  private async getCurrentPresence(chatId: string): Promise<WebJSPresence[]> {
+    const key = await this.getPresenceKey(chatId);
+    const result = await this.pupPage.evaluate(
+      async (chatId, key) => {
+        const d = require;
+        const WidFactory = d('WAWebWidFactory');
+        const PresenceCollection = d(
+          'WAWebPresenceCollection',
+        ).PresenceCollection;
+        const wid = WidFactory.createWidFromWidLike(key);
+        const presence = PresenceCollection.get(wid);
+        if (!presence) {
+          return [];
+        }
+        if (wid.isGroup()) {
+          return presence.chatstates.getModelsArray().map((chatstate) => {
+            return {
+              // @ts-ignore
+              participant: window.WWebJS.GetSerialized(chatstate.id),
+              lastSeen: chatstate.t,
+              state: chatstate.type,
+            };
+          });
+        }
+        // Report the id the caller asked for, not the LID key
+        return [
+          {
+            participant: chatId,
+            lastSeen: presence.chatstate.t,
+            state: presence.chatstate.type,
+          },
+        ];
+      },
+      chatId,
+      key,
+    );
     return result;
   }
 

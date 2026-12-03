@@ -10,33 +10,45 @@ env:
   DOCKER_IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
-  #  unit-tests:
-  #    if: github.repository == 'devlikeapro/waha-plus'
-  #    runs-on: ubuntu-22.04
-  #    name: Unit tests
-  #    steps:
-  #      - name: Checkout
-  #        uses: actions/checkout@v4
-  #        with:
-  #          fetch-depth: 0
-  #
-  #      - name: Set up Node
-  #        uses: actions/setup-node@v4
-  #        with:
-  #          node-version: 22
-  #
-  #      - name: Enable Corepack
-  #        run: |
-  #          corepack enable
-  #          corepack prepare yarn@4.9.2 --activate
-  #
-  #      - name: Install dependencies
-  #        run: |
-  #          unset GIT_CONFIG_PARAMETERS
-  #          yarn install --immutable
-  #
-  #      - name: Run unit tests
-  #        run: yarn test:unit
+  unit-tests:
+    if: github.repository == 'devlikeapro/waha'
+    runs-on: ubuntu-latest
+    name: Unit tests
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: dev
+
+      - name: Enable Corepack
+        run: |
+          npm install -g corepack
+          corepack enable
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: yarn
+
+      - name: Cache node_modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key:
+            ${{ runner.os }}-node-${{ hashFiles('.nvmrc') }}-modules-${{
+            hashFiles('yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-node-${{ hashFiles('.nvmrc') }}-modules-
+
+      - name: Install dependencies
+        run: |
+          unset GIT_CONFIG_PARAMETERS
+          yarn install --immutable
+
+      - name: Run unit tests
+        run: yarn test:unit
 
   docker-build:
     if: github.repository == 'bellinatiperez/waha'
@@ -186,6 +198,18 @@ jobs:
           load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Run unit tests
+        if:
+          ${{ steps.recent.outputs.has_recent == 'true' && matrix.tag == 'dev'
+          }}
+        uses: docker/build-push-action@v4
+        with:
+          context: .
+          file: Dockerfile
+          platforms: ${{ matrix.platform }}
+          target: test
+          push: false
 
       - name: Install goss
         if: ${{ steps.recent.outputs.has_recent == 'true' }}

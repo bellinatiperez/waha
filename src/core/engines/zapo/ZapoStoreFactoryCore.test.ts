@@ -1,9 +1,12 @@
+import { requireModule } from '@waha/__tests__/esm';
 import { LocalStoreCore } from '@waha/core/storage/LocalStoreCore';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
 import { ZAPO_SQLITE_FILE, ZapoStoreFactoryCore } from './ZapoStoreFactoryCore';
+
+jest.mock('file-type', () => requireModule('file-type'), { virtual: true });
 
 const PERSISTENCE_DOMAINS = [
   'auth',

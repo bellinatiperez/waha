@@ -8,6 +8,10 @@ import {
   GroupDescriptionInput,
   GroupIdInput,
   GroupJoinInput,
+  GroupMembershipApprovalInput,
+  GroupMemberShareHistoryInput,
+  GroupMemberTagInput,
+  GroupParticipantIdInput,
   GroupParticipantsInput,
   GroupPictureInput,
   GroupsListInput,
@@ -363,6 +367,149 @@ export class GroupTools extends McpController {
     });
   }
 
+  @Tool('groups-get-membership-approval', {
+    title: 'Get membership approval setting',
+    description:
+      'Get whether admin approval is required for users requesting to join the group',
+    inputSchema: GroupIdInput,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  })
+  async getMembershipApproval({ session, id }: z.infer<typeof GroupIdInput>) {
+    return this.textRequest({
+      method: 'GET',
+      url: `/api/${session}/groups/${id}/settings/security/membership-approval`,
+    });
+  }
+
+  @Tool('groups-set-membership-approval', {
+    title: 'Set membership approval setting',
+    description:
+      'Enable or disable admin approval for users requesting to join the group',
+    inputSchema: GroupMembershipApprovalInput,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  })
+  async setMembershipApproval({
+    session,
+    id,
+    ...body
+  }: z.infer<typeof GroupMembershipApprovalInput>) {
+    return this.textRequest({
+      method: 'PUT',
+      url: `/api/${session}/groups/${id}/settings/security/membership-approval`,
+      data: body,
+    });
+  }
+
+  @Tool('groups-get-member-share-history', {
+    title: 'Get member share history setting',
+    description:
+      'Get whether all members or only admins can share message history with new members',
+    inputSchema: GroupIdInput,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  })
+  async getMemberShareHistory({ session, id }: z.infer<typeof GroupIdInput>) {
+    return this.textRequest({
+      method: 'GET',
+      url: `/api/${session}/groups/${id}/settings/security/member-share-history-mode`,
+    });
+  }
+
+  @Tool('groups-set-member-share-history', {
+    title: 'Set member share history setting',
+    description:
+      'Allow all members or only admins to share message history with new members',
+    inputSchema: GroupMemberShareHistoryInput,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  })
+  async setMemberShareHistory({
+    session,
+    id,
+    ...body
+  }: z.infer<typeof GroupMemberShareHistoryInput>) {
+    return this.textRequest({
+      method: 'PUT',
+      url: `/api/${session}/groups/${id}/settings/security/member-share-history-mode`,
+      data: body,
+    });
+  }
+
+  @Tool('groups-get-join-requests', {
+    title: 'Get pending requests to join the group',
+    description: 'Get pending requests to join the group',
+    inputSchema: GroupIdInput,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  })
+  async getJoinRequests({ session, id }: z.infer<typeof GroupIdInput>) {
+    return this.textRequest({
+      method: 'GET',
+      url: `/api/${session}/groups/${id}/participants/join-requests`,
+    });
+  }
+
+  @Tool('groups-approve-join-requests', {
+    title: 'Approve pending requests to join the group',
+    description: 'Approve pending requests to join the group',
+    inputSchema: GroupParticipantsInput,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    },
+  })
+  async approveJoinRequests({
+    session,
+    id,
+    ...body
+  }: z.infer<typeof GroupParticipantsInput>) {
+    return this.textRequest({
+      method: 'POST',
+      url: `/api/${session}/groups/${id}/participants/join-requests/approve`,
+      data: body,
+    });
+  }
+
+  @Tool('groups-reject-join-requests', {
+    title: 'Reject pending requests to join the group',
+    description: 'Reject pending requests to join the group',
+    inputSchema: GroupParticipantsInput,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    },
+  })
+  async rejectJoinRequests({
+    session,
+    id,
+    ...body
+  }: z.infer<typeof GroupParticipantsInput>) {
+    return this.textRequest({
+      method: 'POST',
+      url: `/api/${session}/groups/${id}/participants/join-requests/reject`,
+      data: body,
+    });
+  }
+
   @Tool('groups-get-invite-code', {
     title: 'Get group invite code',
     description: 'Get the invite code for a group',
@@ -411,6 +558,87 @@ export class GroupTools extends McpController {
     return this.textRequest({
       method: 'GET',
       url: `/api/${session}/groups/${id}/participants/v2`,
+    });
+  }
+
+  @Tool('groups-get-member-tags', {
+    title: 'Get group member tags',
+    description:
+      'Get the tags participants set for themselves in the group. Only members with a tag are listed.',
+    inputSchema: GroupIdInput,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  })
+  async getMemberTags({ session, id }: z.infer<typeof GroupIdInput>) {
+    return this.textRequest({
+      method: 'GET',
+      url: `/api/${session}/groups/${id}/participants/v2/tags`,
+    });
+  }
+
+  @Tool('groups-get-member-tag', {
+    title: 'Get group member tag',
+    description:
+      'Get the member tag of one participant in the group. Returns tag: null when the participant has no tag.',
+    inputSchema: GroupParticipantIdInput,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  })
+  async getMemberTag({
+    session,
+    id,
+    participantId,
+  }: z.infer<typeof GroupParticipantIdInput>) {
+    return this.textRequest({
+      method: 'GET',
+      url: `/api/${session}/groups/${id}/participants/v2/tags/${participantId}`,
+    });
+  }
+
+  @Tool('groups-get-my-member-tag', {
+    title: 'Get my group member tag',
+    description:
+      'Get your own member tag in the group. Returns tag: null when you have no tag.',
+    inputSchema: GroupIdInput,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  })
+  async getMyMemberTag({ session, id }: z.infer<typeof GroupIdInput>) {
+    return this.textRequest({
+      method: 'GET',
+      url: `/api/${session}/groups/${id}/participants/v2/tags/my`,
+    });
+  }
+
+  @Tool('groups-set-my-member-tag', {
+    title: 'Set my group member tag',
+    description:
+      'Set your own member tag in the group (2-30 characters). Empty or null tag removes it.',
+    inputSchema: GroupMemberTagInput,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  })
+  async setMyMemberTag({
+    session,
+    id,
+    ...body
+  }: z.infer<typeof GroupMemberTagInput>) {
+    return this.textRequest({
+      method: 'PUT',
+      url: `/api/${session}/groups/${id}/participants/v2/tags/my`,
+      data: body,
     });
   }
 

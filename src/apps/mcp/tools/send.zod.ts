@@ -13,6 +13,7 @@ import {
   MessagePollVoteRequest,
   MessageReactionRequest,
   MessageStarRequest,
+  MessageStickerRequest,
   MessageTextRequest,
   MessageVideoRequest,
   MessageVoiceRequest,
@@ -27,6 +28,7 @@ export const SendImageInput = DtoToZod(MessageImageRequest);
 export const SendFileInput = DtoToZod(MessageFileRequest);
 export const SendVoiceInput = DtoToZod(MessageVoiceRequest);
 export const SendVideoInput = DtoToZod(MessageVideoRequest);
+export const SendStickerInput = DtoToZod(MessageStickerRequest);
 export const SendLinkCustomPreviewInput = DtoToZod(
   MessageLinkCustomPreviewRequest,
 );
@@ -48,6 +50,6 @@ export const NewMessageIdInput = z.object({
 
 export const SendEventInput = DtoToZod(EventMessage).extend({
   session: z.string().describe('Session name'),
-  chatId: z.string().describe('Chat ID (e.g. 11111@c.us)'),
+  chatId: z.string().describe('Chat ID (e.g. 111111111111111@lid)'),
   reply_to: z.string().optional().describe('Message ID to reply to'),
 });

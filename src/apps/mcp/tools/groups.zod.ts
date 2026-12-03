@@ -3,10 +3,13 @@ import { DtoToZod } from '@waha/apps/mcp/schemas/DtoToZod';
 import {
   CreateGroupRequest,
   DescriptionRequest,
+  GroupMemberTagRequest,
   GroupsListFields,
   GroupsPaginationParams,
   JoinGroupRequest,
   ParticipantsRequest,
+  SettingsMembershipApproval,
+  SettingsMemberShareHistoryMode,
   SettingsSecurityChangeInfo,
   SubjectRequest,
 } from '@waha/structures/groups.dto';
@@ -63,4 +66,39 @@ export const GroupAdminOnlyInput = DtoToZod(SettingsSecurityChangeInfo).extend({
 export const GroupParticipantsInput = DtoToZod(ParticipantsRequest).extend({
   session: SessionField,
   id: GroupIdField,
+});
+
+export const GroupMembershipApprovalInput = DtoToZod(
+  SettingsMembershipApproval,
+).extend({
+  session: SessionField,
+  id: GroupIdField,
+});
+
+export const GroupMemberShareHistoryInput = DtoToZod(
+  SettingsMemberShareHistoryMode,
+).extend({
+  session: SessionField,
+  id: GroupIdField,
+});
+
+export const GroupParticipantIdInput = GroupIdInput.extend({
+  participantId: z
+    .string()
+    .describe(
+      'Participant ID as reported in messages and participants (e.g. 123456789@lid)',
+    ),
+});
+
+export const GroupMemberTagInput = DtoToZod(GroupMemberTagRequest).extend({
+  session: SessionField,
+  id: GroupIdField,
+  // DtoToZod drops the nullable part of `string | null`
+  tag: z
+    .string()
+    .nullable()
+    .optional()
+    .describe(
+      'Your member tag in the group (2-30 characters). Empty or null removes it.',
+    ),
 });

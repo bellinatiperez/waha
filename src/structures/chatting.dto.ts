@@ -1,20 +1,21 @@
-import {
-  ApiExtraModels,
-  ApiHideProperty,
-  ApiProperty,
-  getSchemaPath,
-} from '@nestjs/swagger';
+import { ApiExtraModels, ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { IsFileType } from '@waha/nestjs/validation/IsFileType';
+import { TrimString, TrimStrings } from '@waha/nestjs/validation/TrimString';
 import { GetChatMessagesQuery } from '@waha/structures/chats.dto';
 import { plainToInstance, Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
+  IsEnum,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
   IsUrl,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -38,6 +39,7 @@ import {
   ChatIdProperty,
   ConvertApiProperty,
   GeneratedMessageIdProperty,
+  MentionsProperty,
   ReplyToProperty,
 } from './properties.dto';
 
@@ -87,6 +89,11 @@ export class ChatRequest extends SessionBaseRequest {
   chatId: string;
 }
 
+export enum SendSeenType {
+  READ = 'read',
+  PLAYED = 'played',
+}
+
 export class SendSeenRequest extends ChatRequest {
   @ApiProperty({
     example: null,
@@ -96,24 +103,36 @@ export class SendSeenRequest extends ChatRequest {
   messageId?: string;
 
   @ApiProperty({
-    example: ['false_11111111111@c.us_AAAAAAAAAAAAAAAAAAAA'],
+    example: ['false_111111111111111@lid_AAAAAAAAAAAAAAAAAAAA'],
     required: false,
   })
   messageIds?: string[];
 
   @ApiProperty({
-    example: '11111111111@c.us',
+    example: '111111111111111@lid',
     required: false,
     default: null,
     description:
       'NOWEB engine only - the ID of the user that sent the message (undefined for individual chats)',
   })
   participant?: string;
+
+  @ApiProperty({
+    enum: SendSeenType,
+    example: SendSeenType.READ,
+    required: false,
+    default: SendSeenType.READ,
+    description:
+      "Receipt type. 'played' marks voice notes, video notes and view once media as played, requires messageIds",
+  })
+  @IsOptional()
+  @IsEnum(SendSeenType)
+  type?: SendSeenType;
 }
 
 export class MessageRequest extends SessionBaseRequest {
   @ApiProperty({
-    example: 'false_11111111111@c.us_AAAAAAAAAAAAAAAAAAAA',
+    example: 'false_111111111111111@lid_AAAAAAAAAAAAAAAAAAAA',
   })
   messageId: string;
 }
@@ -185,7 +204,7 @@ export class MessageTextRequest extends ChatRequest {
 
   text: string = 'Hi there!';
 
-  @ApiHideProperty()
+  @MentionsProperty()
   mentions?: string[];
 
   @ReplyToProperty()
@@ -267,7 +286,7 @@ export class MessageLinkCustomPreviewRequest extends ChatRequest {
 export class EditMessageRequest {
   text: string = 'Hello, world!';
 
-  @ApiHideProperty()
+  @MentionsProperty()
   mentions?: string[];
 
   linkPreview?: boolean = true;
@@ -315,7 +334,7 @@ class FileRequest extends ChatRequest {
 export class MessageImageRequest extends FileRequest {
   caption?: string;
 
-  @ApiHideProperty()
+  @MentionsProperty()
   mentions?: string[];
 
   @ReplyToProperty()
@@ -325,7 +344,7 @@ export class MessageImageRequest extends FileRequest {
 export class MessageFileRequest extends FileRequest {
   caption?: string;
 
-  @ApiHideProperty()
+  @MentionsProperty()
   mentions?: string[];
 
   @ReplyToProperty()
@@ -361,12 +380,12 @@ export class MessageVideoRequest extends ChatRequest {
 
   caption?: string = 'Just watch at this!';
 
-  @ApiHideProperty()
+  @MentionsProperty()
   mentions?: string[];
 
   @ApiProperty({
     description:
-      'The ID of the message to reply to - false_11111111111@c.us_AAAAAAAAAAAAAAAAAAAA',
+      'The ID of the message to reply to - false_111111111111111@lid_AAAAAAAAAAAAAAAAAAAA',
     example: null,
   })
   reply_to?: string;
@@ -379,6 +398,11 @@ export class MessageVideoRequest extends ChatRequest {
 
   @ConvertApiProperty()
   convert: boolean;
+}
+
+export class MessageStickerRequest extends FileRequest {
+  @ReplyToProperty()
+  reply_to?: string;
 }
 
 export class MessageLinkPreviewRequest extends ChatRequest {
@@ -394,7 +418,7 @@ export class MessageForwardRequest extends ChatRequest {
   id?: string;
 
   @ApiProperty({
-    example: 'false_11111111111@c.us_AAAAAAAAAAAAAAAAAAAA',
+    example: 'false_111111111111111@lid_AAAAAAAAAAAAAAAAAAAA',
   })
   messageId: string;
 }
@@ -422,40 +446,68 @@ export class WANumberExistResult {
       'Chat id for the phone number. Undefined if the number does not exist',
   })
   chatId?: string;
+
+  @ApiProperty({
+    description:
+      'Phone number id (@c.us). Can be null when only a @lid chatId is known',
+    example: '11111111111@c.us',
+    required: false,
+  })
+  pn?: string;
 }
 
 export class MessagePoll {
   @ApiProperty({
     example: 'How are you?',
   })
+  @Transform(TrimString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
   name: string;
 
   @ApiProperty({
     example: ['Awesome!', 'Good!', 'Not bad!'],
   })
+  @Transform(TrimStrings)
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(12)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  @MaxLength(100, { each: true })
   options: string[];
 
+  @IsOptional()
+  @IsBoolean()
   multipleAnswers = false;
 }
 
 export class MessagePollRequest extends ChatRequest {
   @GeneratedMessageIdProperty()
+  @IsOptional()
+  @IsString()
   id?: string;
 
+  @ValidateNested()
+  @Type(() => MessagePoll)
   poll: MessagePoll;
 
   @ApiProperty({
     description:
-      'The ID of the message to reply to - false_11111111111@c.us_AAAAAAAAAAAAAAAAAAAA',
+      'The ID of the message to reply to - false_111111111111111@lid_AAAAAAAAAAAAAAAAAAAA',
     example: null,
   })
+  @IsOptional()
+  @IsString()
   reply_to?: string;
 }
 
 export class MessageDestination {
   @ApiProperty({
     description: 'Message ID',
-    example: 'false_11111111111@c.us_AAAAAAAAAAAAAAAAAAAA',
+    example: 'false_111111111111111@lid_AAAAAAAAAAAAAAAAAAAA',
   })
   id: string;
 
@@ -493,7 +545,7 @@ export class MessagePollVoteRequest extends ChatRequest {
   @ApiProperty({
     description:
       'The ID of the poll message. Format: {fromMe}_{chatID}_{messageId}[_{participant}] or just ID for GOWS',
-    example: 'false_11111111111@c.us_AAAAAAAAAAAAAAAAAAAA',
+    example: 'false_111111111111111@lid_AAAAAAAAAAAAAAAAAAAA',
     required: true,
   })
   @IsString()
